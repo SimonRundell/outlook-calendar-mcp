@@ -9,8 +9,7 @@ It talks directly to the **Outlook desktop app you're already signed into**, via
 Because Node has no native COM support, the MCP server shells out to a small compiled C# helper (`helper/`) that does the actual COM call and prints JSON. This only works:
 
 - On Windows (the machine running the MCP server).
-- With Outlook desktop installed and signed into the account whose calendar you want.
-- The helper launches Outlook via COM if it isn't already running.
+- With Outlook desktop installed, signed into the account whose calendar you want, and **running**. The helper deliberately does not auto-launch Outlook if it's closed — it shows a tray balloon warning and aborts the fetch instead, so a background MCP call never silently starts Outlook behind your back.
 
 ## 1. Build the helper
 
