@@ -46,6 +46,27 @@ claude mcp add outlook-calendar -- node "D:\OneDrive - Exeter College\Developmen
 
 (Adjust the path if you're running this from a different machine, e.g. at college — you'll need to run step 1 again there too, since the compiled helper isn't committed to git.)
 
+## Optional: tray monitor
+
+`helper/OutlookTrayMonitor/` is a separate, persistent app (not used by the MCP server itself) that sits in the system tray and watches whether Outlook is running, since the one-shot helper above only checks at the moment of a fetch.
+
+Build it the same way:
+
+```
+cd helper/OutlookTrayMonitor
+dotnet build -c Release
+```
+
+Then run `helper/OutlookTrayMonitor/bin/Release/net8.0-windows10.0.19041.0/OutlookTrayMonitor.exe` once. On first launch it:
+
+- Creates a Startup-folder shortcut so it relaunches automatically on every login (idempotent — checks for the shortcut before creating one).
+- Shows a tray icon: grey (not yet checked), green (Outlook running), red (not running).
+- Polls every 60 seconds by default; right-click → **Check interval** to change it (30s–10min), persisted to `monitor.config.json` next to the exe.
+- Right-click → **Launch Outlook** to start it directly, or **Check now** to force an immediate re-check. Hovering the icon shows the last check time.
+- Fires a Windows toast only on the running→not-running transition (not on every poll, to avoid spamming notifications while Outlook stays closed).
+
+This is purely a convenience/visibility layer — the MCP server and its helper work independently of whether this is running.
+
 ## Tools exposed
 
 - **list_events(startDate?, endDate?)** — events (recurring ones expanded) in a date range, default next 7 days.
@@ -56,7 +77,7 @@ claude mcp add outlook-calendar -- node "D:\OneDrive - Exeter College\Developmen
 - Read-only. The helper only reads; it doesn't create/update/delete events.
 - Only sees the default calendar of the Outlook profile's default mail store.
 - Requires Outlook desktop, so it won't run on macOS/Linux or on a machine without Outlook installed.
-- `helper/bin/` and `helper/obj/` are gitignored (build artifacts) — rebuild with `dotnet build -c Release` on any machine you run this on.
+- All `bin/`/`obj/` folders (both C# projects) are gitignored (build artifacts) — rebuild with `dotnet build -c Release` on any machine you run this on.
 
 ## Licence
 
