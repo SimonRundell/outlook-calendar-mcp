@@ -1,0 +1,64 @@
+# outlook-calendar-mcp
+
+A small MCP server that gives an AI assistant read-only access to a Microsoft 365 / Outlook calendar, with no Azure app registration and no IT Services admin consent required.
+
+## How it works
+
+It talks directly to the **Outlook desktop app you're already signed into**, via COM automation (the same mechanism VBA macros or `New-Object -ComObject Outlook.Application` use). There's no network call, no OAuth token, and no Exchange sharing policy involved — Exeter College's org policy caps the "Publish a calendar" ICS feed to free/busy-only details, but that restriction only applies to the anonymous/external publish feature, not to your own normal Outlook access.
+
+Because Node has no native COM support, the MCP server shells out to a small compiled C# helper (`helper/`) that does the actual COM call and prints JSON. This only works:
+
+- On Windows (the machine running the MCP server).
+- With Outlook desktop installed and signed into the account whose calendar you want.
+- The helper launches Outlook via COM if it isn't already running.
+
+## 1. Build the helper
+
+```
+cd helper
+dotnet build -c Release
+```
+
+This produces `helper/bin/Release/net8.0-windows/OutlookCalendarHelper.exe`, which `src/outlookService.js` calls directly. Rebuild after any change to `helper/Program.cs`.
+
+## 2. Install Node dependencies
+
+```
+npm install
+```
+
+## 3. Configure (optional)
+
+`.config.json` only controls cache behaviour:
+
+```json
+{
+  "cacheTtlMinutes": 5
+}
+```
+
+The server fetches a wide window (default: 7 days back, 180 days forward) from Outlook once per `cacheTtlMinutes`, then filters that cached set per tool call — so a burst of calls within the TTL doesn't repeatedly launch the helper/Outlook.
+
+## 4. Register with Claude Code
+
+```
+claude mcp add outlook-calendar -- node "D:\OneDrive - Exeter College\Development\outlook-calendar-mcp\src\index.js"
+```
+
+(Adjust the path if you're running this from a different machine, e.g. at college — you'll need to run step 1 again there too, since the compiled helper isn't committed to git.)
+
+## Tools exposed
+
+- **list_events(startDate?, endDate?)** — events (recurring ones expanded) in a date range, default next 7 days.
+- **search_events(query, startDate?, endDate?)** — events whose title/location match `query`, default next 90 days.
+
+## Limitations
+
+- Read-only. The helper only reads; it doesn't create/update/delete events.
+- Only sees the default calendar of the Outlook profile's default mail store.
+- Requires Outlook desktop, so it won't run on macOS/Linux or on a machine without Outlook installed.
+- `helper/bin/` and `helper/obj/` are gitignored (build artifacts) — rebuild with `dotnet build -c Release` on any machine you run this on.
+
+## Licence
+
+Released under [Creative Commons Attribution-NonCommercial-ShareAlike 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). Share and adapt with credit, non-commercial use only, adaptations carry the same licence.
