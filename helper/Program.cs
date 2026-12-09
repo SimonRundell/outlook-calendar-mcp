@@ -1,8 +1,7 @@
 using System.Diagnostics;
-using System.Drawing;
 using System.Globalization;
 using System.Text.Json;
-using System.Windows.Forms;
+using Microsoft.Toolkit.Uwp.Notifications;
 
 // Reads calendar items from the signed-in Outlook desktop profile's default
 // calendar via late-bound COM automation, and prints them as a JSON array.
@@ -13,8 +12,11 @@ using System.Windows.Forms;
 //
 // Deliberately does not auto-launch Outlook if it isn't already running:
 // CreateInstance on the ProgID would silently start it, which is slow and
-// surprising on a background MCP call. Instead this warns via a tray balloon
-// and aborts, so the user notices and starts Outlook themselves.
+// surprising on a background MCP call. Instead this warns via a real Windows
+// toast notification and aborts, so the user notices and starts Outlook
+// themselves. ToastContentBuilder.Show() (Community Toolkit 7.0+) needs no
+// Start Menu shortcut or AUMID registration for an unpackaged exe - earlier
+// toolkit versions did, but that requirement was removed.
 
 if (args.Length < 4 || args[0] != "--start" || args[2] != "--end")
 {
@@ -24,10 +26,10 @@ if (args.Length < 4 || args[0] != "--start" || args[2] != "--end")
 
 if (Process.GetProcessesByName("OUTLOOK").Length == 0)
 {
-    ShowTrayWarning(
-        "Outlook Calendar MCP",
-        "Outlook desktop isn't running, so the calendar can't be read. Start Outlook and try again."
-    );
+    new ToastContentBuilder()
+        .AddText("Outlook Calendar MCP")
+        .AddText("Outlook desktop isn't running, so the calendar can't be read. Start Outlook and try again.")
+        .Show();
     Console.Error.WriteLine("Outlook desktop is not running. Start Outlook and retry.");
     return 1;
 }
@@ -88,36 +90,4 @@ catch (Exception ex)
 {
     Console.Error.WriteLine(ex.Message);
     return 1;
-}
-
-/// <summary>
-/// Shows an auto-dismissing balloon notification near the system tray and
-/// blocks until it has had time to display. Runs on its own STA thread since
-/// WinForms requires STA regardless of this console app's default apartment.
-/// </summary>
-static void ShowTrayWarning(string title, string message)
-{
-    var thread = new Thread(() =>
-    {
-        using var icon = new NotifyIcon
-        {
-            Icon = SystemIcons.Warning,
-            Text = title,
-            Visible = true,
-        };
-        icon.ShowBalloonTip(5000, title, message, ToolTipIcon.Warning);
-
-        using var context = new ApplicationContext();
-        using var closeTimer = new System.Windows.Forms.Timer { Interval = 5500 };
-        closeTimer.Tick += (_, _) =>
-        {
-            closeTimer.Stop();
-            context.ExitThread();
-        };
-        closeTimer.Start();
-        Application.Run(context);
-    });
-    thread.SetApartmentState(ApartmentState.STA);
-    thread.Start();
-    thread.Join();
 }

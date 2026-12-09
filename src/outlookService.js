@@ -7,7 +7,7 @@ const execFileAsync = promisify(execFile);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HELPER_PATH = path.join(
-  __dirname, '..', 'helper', 'bin', 'Release', 'net8.0-windows', 'OutlookCalendarHelper.exe'
+  __dirname, '..', 'helper', 'bin', 'Release', 'net8.0-windows10.0.19041.0', 'OutlookCalendarHelper.exe'
 );
 
 /**

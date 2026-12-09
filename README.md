@@ -9,7 +9,7 @@ It talks directly to the **Outlook desktop app you're already signed into**, via
 Because Node has no native COM support, the MCP server shells out to a small compiled C# helper (`helper/`) that does the actual COM call and prints JSON. This only works:
 
 - On Windows (the machine running the MCP server).
-- With Outlook desktop installed, signed into the account whose calendar you want, and **running**. The helper deliberately does not auto-launch Outlook if it's closed — it shows a tray balloon warning and aborts the fetch instead, so a background MCP call never silently starts Outlook behind your back.
+- With Outlook desktop installed, signed into the account whose calendar you want, and **running**. The helper deliberately does not auto-launch Outlook if it's closed — it shows a Windows toast notification warning and aborts the fetch instead, so a background MCP call never silently starts Outlook behind your back. The toast uses `Microsoft.Toolkit.Uwp.Notifications` (`ToastContentBuilder`), which needs no Start Menu shortcut or app registration for an unpackaged exe since v7.0.
 
 ## 1. Build the helper
 
@@ -18,7 +18,7 @@ cd helper
 dotnet build -c Release
 ```
 
-This produces `helper/bin/Release/net8.0-windows/OutlookCalendarHelper.exe`, which `src/outlookService.js` calls directly. Rebuild after any change to `helper/Program.cs`.
+This produces `helper/bin/Release/net8.0-windows10.0.19041.0/OutlookCalendarHelper.exe`, which `src/outlookService.js` calls directly. Rebuild after any change to `helper/Program.cs`.
 
 ## 2. Install Node dependencies
 
