@@ -1,6 +1,6 @@
 # outlook-calendar-mcp
 
-A small MCP server that gives an AI assistant read-only access to a Microsoft 365 / Outlook calendar, with no Azure app registration and no IT Services admin consent required.
+An MCP server that gives an AI assistant access to a Microsoft 365 / Outlook calendar (and draft-only email composition), with no Azure app registration and no IT Services admin consent required.
 
 ## How it works
 
@@ -70,6 +70,38 @@ This *does* start automatically every time you log in, alongside the Outlook mon
 
 Without a Cloudflare account + your own domain, this uses a free **quick tunnel**, which gets a new random `https://<three-random-words>.trycloudflare.com` address every time it (re)starts — including the automatic restart `RemoteAccessManager` does if either child process crashes. When that happens, the tray shows a fresh toast with the new URL and you'll need to update claude.ai's connector with it. A **named tunnel** (needs a Cloudflare account with a domain added to it) gives a permanent URL instead, set once and never touched again — not set up here since no domain was available when this was built, but `RemoteAccessManager.cs` would need updating to run `cloudflared tunnel run <name>` instead of `--url` if you add one later.
 
+### A more durable alternative: your own reverse proxy
+
+If you have another machine on the same LAN as this PC with its own public domain (e.g. a Linux box reachable at `https://cal.example.com`), you can point that at this server directly instead of relying on the Cloudflare quick tunnel — no random URL, no restart-and-repaste, and it's your own infrastructure's uptime instead of a free unsupported Cloudflare feature's.
+
+This doesn't change anything on the Windows side — the Node HTTP server still just listens on `127.0.0.1:8787`. The Linux box's job is purely: terminate TLS for your domain, and reverse-proxy to this PC's LAN IP. Find this PC's LAN IP first (`ipconfig` → IPv4 Address), then on the Linux server, with **Caddy** (simplest, automatic HTTPS):
+
+```
+cal.example.com {
+    reverse_proxy 192.168.x.x:8787
+}
+```
+
+Or with **nginx** (you'd need your own TLS cert/renewal, e.g. via certbot):
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name cal.example.com;
+    # ssl_certificate / ssl_certificate_key from certbot or your own cert
+
+    location /mcp {
+        proxy_pass http://192.168.x.x:8787/mcp;
+        proxy_set_header Host $host;
+        proxy_buffering off;  # needed for Streamable HTTP's SSE-style responses
+    }
+}
+```
+
+Then in claude.ai's connector settings, swap the tunnel URL for `https://cal.example.com/mcp` — same auth token, same header, nothing else changes. If your Windows PC's LAN IP isn't static, give it a DHCP reservation in your router so the reverse-proxy config doesn't silently break after a reboot.
+
+The tray monitor's Cloudflare tunnel management is untouched by this — both paths can run at the same time, pointed at the same local server, if you want a fallback.
+
 ## Tray monitor
 
 `helper/OutlookTrayMonitor/` is a separate, persistent app (not used directly by the stdio MCP server) that sits in the system tray, watches whether Outlook is running, and manages the remote-access chain above.
@@ -96,15 +128,24 @@ The stdio MCP server (Claude Code/Desktop) works independently of whether this i
 
 - **list_events(startDate?, endDate?)** — events (recurring ones expanded) in a date range, default next 7 days.
 - **search_events(query, startDate?, endDate?)** — events whose title/location match `query`, default next 90 days.
+- **create_event(subject, startDate, endDate?, location?, body?, allDay?)** — creates a new appointment, returns it including its `id`.
+- **update_event(id, subject?, startDate?, endDate?, location?, body?)** — changes only the fields provided on an existing event (`id` comes from `list_events`/`search_events`/`create_event`).
+- **delete_event(id)** — permanently deletes an event. Irreversible through this tool (Outlook's own Deleted Items may let you recover it manually).
+- **compose_email_draft(to, subject, body)** — saves a draft to the Outlook Drafts folder. **This can never send an email** — there is deliberately no "send" code path reachable by any tool call, so a chat session can draft on your behalf but can never transmit anything; you review and hit Send yourself in Outlook.
 
 ## Limitations
 
-- Read-only. The helper only reads; it doesn't create/update/delete events.
+- `compose_email_draft` is drafts-only by design, not a missing feature — see "Why email is draft-only" below.
 - Only sees the default calendar of the Outlook profile's default mail store.
 - Requires Outlook desktop, so it won't run on macOS/Linux or on a machine without Outlook installed.
 - All `bin/`/`obj/` folders (both C# projects) are gitignored (build artifacts) — rebuild with `dotnet build -c Release` on any machine you run this on.
-- The HTTP/tunnel path (for claude.ai) only works while your PC, Outlook, the HTTP server, and the tunnel are all running simultaneously — it's not an always-available cloud service.
-- The quick tunnel's URL is not stable across restarts, and Cloudflare gives no uptime guarantee for it.
+- The HTTP/tunnel path (for claude.ai) only works while your PC, Outlook, the HTTP server, and the tunnel (or reverse proxy) are all running simultaneously — it's not an always-available cloud service.
+- The quick tunnel's URL is not stable across restarts, and Cloudflare gives no uptime guarantee for it (the Linux reverse-proxy path below doesn't have this problem).
+- The write tools (create/update/delete/draft) share the same bearer token as the read tools. A leaked token now means more than someone reading your calendar — they could create/delete events or draft (never send) email as you. Treat the token accordingly.
+
+## Why email is draft-only
+
+There is no `send` parameter anywhere in this codebase, and `MailItem.Send()` is never called. This is deliberate, not a missing feature: an MCP tool reachable by a future chat session must not be able to transmit a real email to a real recipient without a human reviewing it first — there's no "unsend," and a general request like "give me email capability" doesn't amount to approving the content and recipient of some specific email sent later, possibly unsupervised. `compose_email_draft` always calls `MailItem.Save()`, which puts it in your Drafts folder exactly like clicking "Save" in Outlook — you still have to open it and click Send yourself.
 
 ## Licence
 

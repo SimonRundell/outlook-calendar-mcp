@@ -5,11 +5,16 @@ function parseDateOrDefault(value, fallback) {
   return value ? new Date(value) : fallback;
 }
 
+/** Wraps a JSON-serializable result as MCP tool content. */
+function asToolResult(value) {
+  return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
+}
+
 /**
- * Registers the calendar tools on an MCP server instance. Shared between the
- * stdio entry point (src/index.js, for Claude Code/Desktop) and the HTTP
- * entry point (src/httpServer.js, for remote/browser clients) so both expose
- * identical tool behaviour.
+ * Registers the calendar/email tools on an MCP server instance. Shared
+ * between the stdio entry point (src/index.js, for Claude Code/Desktop) and
+ * the HTTP entry point (src/httpServer.js, for remote/browser clients) so
+ * both expose identical tool behaviour.
  * @param {import('@modelcontextprotocol/sdk/server/mcp.js').McpServer} server
  * @param {import('./outlookService.js').OutlookCalendarService} calendar
  */
@@ -26,7 +31,7 @@ export function registerTools(server, calendar) {
       const start = parseDateOrDefault(startDate, new Date());
       const end = parseDateOrDefault(endDate, new Date(start.getTime() + 7 * 24 * 60 * 60 * 1000));
       const events = await calendar.listEvents(start, end);
-      return { content: [{ type: 'text', text: JSON.stringify(events, null, 2) }] };
+      return asToolResult(events);
     }
   );
 
@@ -47,7 +52,77 @@ export function registerTools(server, calendar) {
       const matches = events.filter(
         e => e.title.toLowerCase().includes(needle) || e.location?.toLowerCase().includes(needle)
       );
-      return { content: [{ type: 'text', text: JSON.stringify(matches, null, 2) }] };
+      return asToolResult(matches);
     }
+  );
+
+  server.tool(
+    'create_event',
+    'Creates a new appointment on the Outlook calendar. Returns the created event including its id.',
+    {
+      subject: z.string().describe('Event title.'),
+      startDate: z.string().describe('ISO date/time the event starts.'),
+      endDate: z.string().optional().describe('ISO date/time the event ends. For all-day events, omit and set allDay instead.'),
+      location: z.string().optional(),
+      body: z.string().optional().describe('Event description/notes.'),
+      allDay: z.boolean().optional().describe('Marks this as an all-day event.'),
+    },
+    async ({ subject, startDate, endDate, location, body, allDay }) => {
+      const created = await calendar.createEvent({
+        subject,
+        start: new Date(startDate),
+        end: endDate ? new Date(endDate) : undefined,
+        location,
+        body,
+        allDay,
+      });
+      return asToolResult(created);
+    }
+  );
+
+  server.tool(
+    'update_event',
+    'Updates fields on an existing calendar appointment (found via the id returned by list_events/search_events/create_event). ' +
+      'Only the fields provided are changed.',
+    {
+      id: z.string().describe('The event id (EntryID) to update.'),
+      subject: z.string().optional(),
+      startDate: z.string().optional().describe('New ISO start date/time.'),
+      endDate: z.string().optional().describe('New ISO end date/time.'),
+      location: z.string().optional(),
+      body: z.string().optional(),
+    },
+    async ({ id, subject, startDate, endDate, location, body }) => {
+      const updated = await calendar.updateEvent({
+        id,
+        subject,
+        start: startDate ? new Date(startDate) : undefined,
+        end: endDate ? new Date(endDate) : undefined,
+        location,
+        body,
+      });
+      return asToolResult(updated);
+    }
+  );
+
+  server.tool(
+    'delete_event',
+    'Permanently deletes a calendar appointment (found via the id returned by list_events/search_events). ' +
+      'Confirm with the user before calling this - it cannot be undone through this tool.',
+    { id: z.string().describe('The event id (EntryID) to delete.') },
+    async ({ id }) => asToolResult(await calendar.deleteEvent(id))
+  );
+
+  server.tool(
+    'compose_email_draft',
+    'Creates a draft email in the Outlook Drafts folder via the signed-in account. ' +
+      'This NEVER sends the email - it only saves a draft for the human to review and send themselves from Outlook. ' +
+      'There is no way to make this tool actually transmit an email.',
+    {
+      to: z.string().describe('Recipient email address.'),
+      subject: z.string(),
+      body: z.string(),
+    },
+    async ({ to, subject, body }) => asToolResult(await calendar.composeEmailDraft({ to, subject, body }))
   );
 }
