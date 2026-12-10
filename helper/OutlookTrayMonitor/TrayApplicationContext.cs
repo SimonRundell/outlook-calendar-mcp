@@ -34,6 +34,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly Icon _notRunningIcon;
     private readonly Icon _uncheckedIcon;
 
+    private RemoteAccessManager? _remoteAccess;
+    private readonly ToolStripMenuItem _remoteStatusItem;
+    private readonly ToolStripMenuItem _remoteToggleItem;
+    private readonly ToolStripMenuItem _copyUrlItem;
+    private SynchronizationContext? _uiContext;
+
     private bool? _lastKnownRunning;
     private int _pollSeconds;
 
@@ -66,6 +72,14 @@ internal sealed class TrayApplicationContext : ApplicationContext
         menu.Items.Add(intervalMenu);
 
         menu.Items.Add(new ToolStripSeparator());
+        _remoteStatusItem = new ToolStripMenuItem("Remote access: stopped") { Enabled = false };
+        menu.Items.Add(_remoteStatusItem);
+        _remoteToggleItem = new ToolStripMenuItem("Start remote access", null, (_, _) => ToggleRemoteAccess());
+        menu.Items.Add(_remoteToggleItem);
+        _copyUrlItem = new ToolStripMenuItem("Copy tunnel URL", null, (_, _) => CopyTunnelUrl()) { Enabled = false };
+        menu.Items.Add(_copyUrlItem);
+
+        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(new ToolStripMenuItem("Exit", null, (_, _) => ExitApp()));
 
         _trayIcon = new NotifyIcon
@@ -77,6 +91,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
         };
         _trayIcon.DoubleClick += (_, _) => CheckOutlookStatus();
 
+        // NotifyIcon construction above ensures a WindowsFormsSynchronizationContext
+        // is installed on this thread, so background Process callbacks can safely
+        // marshal UI updates back here via _uiContext.Post(...).
+        _uiContext = SynchronizationContext.Current;
+
         UpdateIntervalCheckmarks();
 
         _pollTimer = new System.Windows.Forms.Timer { Interval = _pollSeconds * 1000 };
@@ -84,6 +103,19 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _pollTimer.Start();
 
         CheckOutlookStatus();
+
+        try
+        {
+            _remoteAccess = new RemoteAccessManager();
+            _remoteAccess.StatusChanged += status => _uiContext?.Post(_ => OnRemoteStatusChanged(status), null);
+            _remoteAccess.UrlAssigned += url => _uiContext?.Post(_ => OnRemoteUrlAssigned(url), null);
+            _remoteAccess.Start();
+        }
+        catch (Exception ex)
+        {
+            _remoteStatusItem.Text = $"Remote access: unavailable ({ex.Message})";
+            _remoteToggleItem.Enabled = false;
+        }
     }
 
     private void CheckOutlookStatus()
@@ -108,6 +140,47 @@ internal sealed class TrayApplicationContext : ApplicationContext
     }
 
     private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];
+
+    private void ToggleRemoteAccess()
+    {
+        if (_remoteAccess is null) return;
+        if (_remoteAccess.Status is RemoteAccessStatus.Stopped or RemoteAccessStatus.Error)
+            _remoteAccess.Start();
+        else
+            _remoteAccess.Stop();
+    }
+
+    private void OnRemoteStatusChanged(RemoteAccessStatus status)
+    {
+        _remoteStatusItem.Text = $"Remote access: {status.ToString().ToLowerInvariant()}";
+        _remoteToggleItem.Text = status is RemoteAccessStatus.Running or RemoteAccessStatus.Starting
+            ? "Stop remote access"
+            : "Start remote access";
+
+        if (status != RemoteAccessStatus.Running)
+        {
+            _copyUrlItem.Enabled = false;
+            _copyUrlItem.Text = "Copy tunnel URL";
+        }
+    }
+
+    private void OnRemoteUrlAssigned(string url)
+    {
+        _remoteStatusItem.Text = "Remote access: running";
+        _copyUrlItem.Enabled = true;
+        _copyUrlItem.Text = Truncate($"Copy tunnel URL ({url})", 127);
+
+        new ToastContentBuilder()
+            .AddText("Outlook Tray Monitor - Remote access")
+            .AddText($"claude.ai connector URL: {url}")
+            .Show();
+    }
+
+    private void CopyTunnelUrl()
+    {
+        if (_remoteAccess?.CurrentUrl is { } url)
+            Clipboard.SetText(url);
+    }
 
     private void LaunchOutlook()
     {
@@ -194,6 +267,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private void ExitApp()
     {
         _pollTimer.Stop();
+        _remoteAccess?.Dispose();
         _trayIcon.Visible = false;
         _trayIcon.Dispose();
         _runningIcon.Dispose();

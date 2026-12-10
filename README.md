@@ -48,43 +48,31 @@ claude mcp add outlook-calendar -- node "D:\OneDrive - Exeter College\Developmen
 
 ## Remote access for claude.ai (browser)
 
-Everything above uses **stdio**: Claude Code/Desktop spawn `src/index.js` as a local subprocess on your machine, which can reach your signed-in Outlook directly. claude.ai in a browser runs in Anthropic's cloud and has no access to your PC at all — it can only use a remote MCP server reachable over the public internet. There's no way around this being a two-part setup: the actual calendar read still has to happen on your machine (that's the entire point of the COM approach), so this exposes your local server through a tunnel instead of changing what it does.
+Everything in steps 1–4 above uses **stdio**: Claude Code/Desktop spawn `src/index.js` as a local subprocess on your machine, which can reach your signed-in Outlook directly. claude.ai in a browser runs in Anthropic's cloud and has no access to your PC at all — it can only use a remote MCP server reachable over the public internet. There's no way around this being a two-part setup: the actual calendar read still has to happen on your machine (that's the entire point of the COM approach), so this exposes your local server through a tunnel instead of changing what it does.
 
 **Architecture:** `claude.ai → internet → Cloudflare Tunnel → http://127.0.0.1:8787 (this machine) → OutlookCalendarHelper.exe → Outlook`
 
-### 1. Start the HTTP server
+This whole chain — the Node HTTP server (`src/httpServer.js`) and the Cloudflare Tunnel in front of it — is managed automatically by the tray monitor below (`RemoteAccessManager`), not by hand in a terminal. You still need `cloudflared` installed once (`winget install Cloudflare.cloudflared`).
 
-```
-npm run start:http
-```
+The auth token is generated automatically on first run and saved to `.config.json` as `authToken` — **read it from there** (the tray monitor hides its child processes' console output, so it won't print anywhere visible). This token is the real security boundary here, not the tunnel URL — anyone with it can read your calendar, so treat it like a password. Don't commit it (`.config.json` is already gitignored) and don't paste it anywhere outside claude.ai's own connector settings.
 
-This is a second, separate entry point (`src/httpServer.js`) from the stdio one — run it alongside, not instead of, your normal Claude Code/Desktop setup if you use both. On first run it generates a random auth token and writes it to `.config.json` as `authToken`, printing it once to the console. **Copy it from there** — if you lose it, delete the `authToken` line from `.config.json` and restart; a new one will be generated.
+### Add the custom connector in claude.ai
 
-This token is the real security boundary here (not the tunnel, not the URL) — anyone with the token can read your calendar, so treat it like a password. Don't commit it (`.config.json` is already gitignored) and don't paste it anywhere outside claude.ai's own connector settings.
+Right-click the tray icon → **Copy tunnel URL** (only enabled once a tunnel is actually up). In claude.ai → Settings → Connectors → Add custom connector:
+- **URL**: `<copied tunnel URL>/mcp`
+- **Authentication**: static header — enter `Authorization` as the header name and `Bearer <your-token>` as the value (literally the word `Bearer`, a space, then the token from `.config.json`).
 
-### 2. Start a tunnel
+### Why it auto-starts (a deliberate tradeoff)
 
-Install `cloudflared` once (`winget install Cloudflare.cloudflared`), then:
+This *does* start automatically every time you log in, alongside the Outlook monitor — a conscious choice made in favour of convenience, even though it means your calendar is reachable from the internet (behind the auth token) during every normal session, not just when you deliberately turn it on. If you'd rather it stayed off until you explicitly wanted it, right-click → **Stop remote access**; it won't come back until you click **Start remote access** again or the tray monitor restarts.
 
-```
-cloudflared tunnel --url http://127.0.0.1:8787
-```
+### The URL changes on every restart
 
-This prints a random `https://<three-random-words>.trycloudflare.com` URL. It's a **quick tunnel** — free, no Cloudflare account needed, but the URL changes every time you restart `cloudflared`, and Cloudflare gives no uptime guarantee for these (fine for personal use; not for anything that needs to always be reachable). If you want a stable URL that survives restarts, that needs a Cloudflare account, your own domain, and a *named* tunnel instead — a bigger, separate setup not covered here.
+Without a Cloudflare account + your own domain, this uses a free **quick tunnel**, which gets a new random `https://<three-random-words>.trycloudflare.com` address every time it (re)starts — including the automatic restart `RemoteAccessManager` does if either child process crashes. When that happens, the tray shows a fresh toast with the new URL and you'll need to update claude.ai's connector with it. A **named tunnel** (needs a Cloudflare account with a domain added to it) gives a permanent URL instead, set once and never touched again — not set up here since no domain was available when this was built, but `RemoteAccessManager.cs` would need updating to run `cloudflared tunnel run <name>` instead of `--url` if you add one later.
 
-### 3. Add the custom connector in claude.ai
+## Tray monitor
 
-In claude.ai → Settings → Connectors → Add custom connector:
-- **URL**: `https://<your-tunnel-url>.trycloudflare.com/mcp`
-- **Authentication**: static header — enter `Authorization` as the header name and `Bearer <your-token>` as the value (literally the word `Bearer`, a space, then the token).
-
-### Keeping it running
-
-For claude.ai to reach this at all, three things have to be running on your PC at the same time: Outlook desktop, `npm run start:http`, and `cloudflared tunnel`. If you restart `cloudflared`, the URL changes and you'll need to update the connector URL in claude.ai. This is intentionally not wired into the Windows Startup folder the way the tray monitor is — exposing a calendar-reading server to the internet is not something that should silently start itself on every login without you noticing.
-
-## Optional: tray monitor
-
-`helper/OutlookTrayMonitor/` is a separate, persistent app (not used by the MCP server itself) that sits in the system tray and watches whether Outlook is running, since the one-shot helper above only checks at the moment of a fetch.
+`helper/OutlookTrayMonitor/` is a separate, persistent app (not used directly by the stdio MCP server) that sits in the system tray, watches whether Outlook is running, and manages the remote-access chain above.
 
 Build it the same way:
 
@@ -97,11 +85,12 @@ Then run `helper/OutlookTrayMonitor/bin/Release/net8.0-windows10.0.19041.0/Outlo
 
 - Creates a Startup-folder shortcut so it relaunches automatically on every login (idempotent — checks for the shortcut before creating one).
 - Shows a tray icon: grey (not yet checked), green (Outlook running), red (not running).
-- Polls every 60 seconds by default; right-click → **Check interval** to change it (30s–10min), persisted to `monitor.config.json` next to the exe.
+- Polls Outlook every 60 seconds by default; right-click → **Check interval** to change it (30s–10min), persisted to `monitor.config.json` next to the exe.
 - Right-click → **Launch Outlook** to start it directly, or **Check now** to force an immediate re-check. Hovering the icon shows the last check time.
-- Fires a Windows toast only on the running→not-running transition (not on every poll, to avoid spamming notifications while Outlook stays closed).
+- Fires a Windows toast only on the Outlook running→not-running transition (not on every poll, to avoid spamming notifications while Outlook stays closed).
+- Automatically starts the Node HTTP server + Cloudflare Tunnel (see "Remote access" above), restarting both together after a 5-second delay if either exits unexpectedly.
 
-This is purely a convenience/visibility layer — the MCP server and its helper work independently of whether this is running.
+The stdio MCP server (Claude Code/Desktop) works independently of whether this is running — only the claude.ai/browser path depends on it.
 
 ## Tools exposed
 
